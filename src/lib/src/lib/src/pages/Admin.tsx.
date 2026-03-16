@@ -1,0 +1,231 @@
+import { useEffect, useState, useCallback } from 'react'
+import {
+  fetchAppointmentsForDay,
+  deleteAppointment,
+  type AppointmentWithService,
+} from '../lib/supabase'
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const toInputValue = (d: Date) => d.toISOString().split('T')[0]
+
+const formatTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+const formatCurrency = (n: number) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n)
+
+const parseLocalDate = (s: string) => new Date(s + 'T12:00:00')
+
+// ─── Admin Page ───────────────────────────────────────────────────────────────
+
+export default function Admin() {
+  const [selectedDate, setSelectedDate] = useState(toInputValue(new Date()))
+  const [appointments, setAppointments] = useState<AppointmentWithService[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await fetchAppointmentsForDay(parseLocalDate(selectedDate))
+      setAppointments(data)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(msg)
+    } finally {
+      setLoading(false)
+    }
+  }, [selectedDate])
+
+  useEffect(() => { load() }, [load])
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm('Cancel this appointment? This cannot be undone.')) return
+    setDeletingId(id)
+    try {
+      await deleteAppointment(id)
+      setAppointments(prev => prev.filter(a => a.id !== id))
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      console.error('[Admin] Delete failed:', msg)
+      alert(`Failed to cancel: ${msg}`)
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  const totalRevenue = appointments.reduce((sum, a) => sum + (a.services?.price ?? 0), 0)
+  const displayDate = parseLocalDate(selectedDate).toLocaleDateString('en-US', {
+    weekday: 'long', month: 'long', day: 'numeric',
+  })
+
+  return (
+    <div className="min-h-screen bg-[#0c0b0f] text-[#ede8e3]"
+         style={{ fontFamily: "'Cormorant Garamond', 'Georgia', serif" }}>
+
+      {/* Header */}
+      <header className="border-b border-white/10 px-8 py-5 flex items-center justify-between backdrop-blur-sm sticky top-0 bg-[#0c0b0f]/90 z-10">
+        <div className="flex items-center gap-3">
+          <span className="text-[#c9a96e] text-xl">✦</span>
+          <h1 className="text-xl tracking-[0.2em] uppercase font-light text-[#c9a96e]">
+            Salon Admin
+          </h1>
+        </div>
+        <a href="/"
+           className="text-xs tracking-[0.2em] uppercase text-white/40 hover:text-[#c9a96e] transition-colors">
+          ← Booking
+        </a>
+      </header>
+
+      <main className="max-w-4xl mx-auto px-6 py-10 space-y-8">
+
+        {/* Controls */}
+        <div className="flex flex-wrap items-end gap-4">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[10px] tracking-[0.25em] uppercase text-white/40">Date</label>
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={e => setSelectedDate(e.target.value)}
+              className="bg-white/5 border border-white/10 text-[#ede8e3] px-4 py-2.5 text-sm
+                         focus:outline-none focus:border-[#c9a96e]/60 transition-colors rounded-sm
+                         [color-scheme:dark]"
+            />
+          </div>
+          <button
+            onClick={load}
+            disabled={loading}
+            className="px-6 py-2.5 bg-[#c9a96e] text-[#0c0b0f] text-xs tracking-[0.2em]
+                       uppercase font-bold hover:bg-[#dbbe88] transition-colors
+                       disabled:opacity-50 disabled:cursor-not-allowed rounded-sm"
+          >
+            {loading ? 'Loading…' : 'Refresh'}
+          </button>
+        </div>
+
+        {/* Summary cards */}
+        <div className="grid grid-cols-3 gap-4">
+          <Card label="Date" value={displayDate} />
+          <Card label="Appointments" value={String(appointments.length)} />
+          <Card label="Day Revenue" value={formatCurrency(totalRevenue)} gold />
+        </div>
+
+        {/* Error */}
+        {error && (
+          <div className="border border-red-500/30 bg-red-500/10 text-red-300 px-5 py-3 text-sm rounded-sm">
+            ⚠ Error: {error}
+          </div>
+        )}
+
+        {/* Table */}
+        {loading ? (
+          <Skeleton />
+        ) : appointments.length === 0 ? (
+          <Empty date={displayDate} />
+        ) : (
+          <div className="border border-white/10 rounded-sm overflow-hidden">
+            {/* Column headers */}
+            <div className="hidden sm:grid grid-cols-[1fr_1.4fr_130px_90px_80px]
+                            bg-white/5 border-b border-white/10 px-5 py-3 gap-4">
+              {['Client', 'Service', 'Time', 'Price', ''].map(h => (
+                <span key={h} className="text-[10px] tracking-[0.25em] uppercase text-white/40">{h}</span>
+              ))}
+            </div>
+
+            {/* Rows */}
+            {appointments.map((appt, i) => (
+              <div
+                key={appt.id}
+                className={`grid sm:grid-cols-[1fr_1.4fr_130px_90px_80px] items-center gap-4
+                             px-5 py-4 border-b border-white/5 last:border-0 transition-colors
+                             ${i % 2 === 0 ? 'bg-transparent' : 'bg-white/[0.02]'}
+                             hover:bg-white/[0.04]`}
+              >
+                <div>
+                  <p className="font-medium text-[#ede8e3]">{appt.client_name}</p>
+                  <p className="text-xs text-white/40 mt-0.5">{appt.client_phone}</p>
+                </div>
+                <div>
+                  <p className="text-[#c9a96e]">{appt.services?.name ?? '—'}</p>
+                  <p className="text-xs text-white/40 mt-0.5">{appt.services?.duration_minutes} min</p>
+                </div>
+                <p className="text-sm tabular-nums text-white/80">
+                  {formatTime(appt.start_time)}
+                  <span className="text-white/30 mx-1">–</span>
+                  {formatTime(appt.end_time)}
+                </p>
+                <p className="text-sm font-semibold text-[#c9a96e]">
+                  {formatCurrency(appt.services?.price ?? 0)}
+                </p>
+                <button
+                  onClick={() => handleDelete(appt.id)}
+                  disabled={deletingId === appt.id}
+                  className="text-[10px] tracking-[0.15em] uppercase text-white/30
+                             hover:text-red-400 border border-white/10 hover:border-red-400/40
+                             px-3 py-1.5 transition-colors disabled:opacity-30
+                             disabled:cursor-not-allowed w-fit"
+                >
+                  {deletingId === appt.id ? '…' : 'Cancel'}
+                </button>
+              </div>
+            ))}
+
+            {/* Total footer */}
+            <div className="flex justify-between items-center bg-white/5
+                            border-t border-white/10 px-5 py-4">
+              <span className="text-xs tracking-[0.2em] uppercase text-white/40">
+                Total Revenue
+              </span>
+              <span className="text-2xl font-light text-[#c9a96e]">
+                {formatCurrency(totalRevenue)}
+              </span>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  )
+}
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+function Card({ label, value, gold = false }: { label: string; value: string; gold?: boolean }) {
+  return (
+    <div className={`border px-5 py-4 rounded-sm
+      ${gold ? 'border-[#c9a96e]/30 bg-[#c9a96e]/5' : 'border-white/10 bg-white/[0.03]'}`}>
+      <p className="text-[10px] tracking-[0.25em] uppercase text-white/40 mb-1">{label}</p>
+      <p className={`text-xl font-light truncate ${gold ? 'text-[#c9a96e]' : 'text-[#ede8e3]'}`}>
+        {value}
+      </p>
+    </div>
+  )
+}
+
+function Skeleton() {
+  return (
+    <div className="border border-white/10 rounded-sm divide-y divide-white/5">
+      {[1, 2, 3].map(i => (
+        <div key={i} className="flex gap-4 px-5 py-5 animate-pulse">
+          <div className="h-3 bg-white/10 rounded w-1/4" />
+          <div className="h-3 bg-white/10 rounded w-1/3" />
+          <div className="h-3 bg-white/10 rounded w-1/5" />
+          <div className="h-3 bg-white/10 rounded w-1/6" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Empty({ date }: { date: string }) {
+  return (
+    <div className="border border-dashed border-white/10 rounded-sm py-20 text-center">
+      <p className="text-3xl text-white/10 mb-3">✦</p>
+      <p className="text-xs tracking-[0.3em] uppercase text-white/30">
+        No appointments for {date}
+      </p>
+    </div>
+  )
+}
